@@ -104,3 +104,12 @@ These override any default behavior. Violations are deployment blockers.
 **Scope**
 - 이 작업 지시문 범위 밖 리팩터링·라이브러리 교체·페이지 삭제 금지.
 - 기존 `/news`, `/article`, `/industries` 기능 회귀 금지.
+
+**Commands**
+```bash
+npx vite build
+npx tsc --noEmit -p tsconfig.json
+```
+
+**함정** — `core.autocrlf` 때문에 prettier 가 전 줄을 `Delete ␍` 로 잡을 수 있다.
+변경한 줄 번호만 보고 판정한다.
