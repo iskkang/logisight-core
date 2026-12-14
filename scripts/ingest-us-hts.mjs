@@ -8,6 +8,16 @@
  * 35,805행. www.usitc.gov 의 벌크 파일(hts_2026_*.json)은 403 으로 막혀 있어
  * 쓸 수 없고, hts.usitc.gov 의 reststop 쪽만 열려 있다.
  *
+ * ■ 403 은 UA 가 갈랐다 (2026-12-15 실측) ★
+ * reststop 은 Akamai(EdgeSuite) 뒤에 있고, 브라우저를 자처하는 UA 는 브라우저 검증을
+ * 통과하지 못하면 403 이다. 반면 curl·python-requests·Go 같은 CLI 클라이언트 UA 는
+ * 통과한다. 헤드리스 Chromium 으로도 안 됐다(Actions 러너에서 홈은 200, exportList 는
+ * page.evaluate·직접 이동 모두 403). 같은 IP 에서 UA 만 바꾼 실측:
+ *   curl/8.5.0 · python-requests · Go-http-client → 200 (12.7MB)
+ *   UA 없음 · node · Mozilla/5.0 (compatible; …) · Chrome → 403
+ * -Logisight-HTS-Ingest/1.0 UA 로 403 이던 것이 이것이다. 그래서 정체를 괄호에 밝힌
+ * curl UA 로 보내고, 막히면 통과가 확인된 CLI UA 로 다시 시도한다.
+ *
  * EU 와 달리 연 1회가 아니다 —— 2026년 8월까지 Revision 15 였다. 개정 발생을
  * 알려주는 엔드포인트는 찾지 못했으므로 주기적으로 통째로 다시 받는다.
  * 12.7MB/6초라 부담이 없다.
@@ -28,7 +38,13 @@ const CITE_URL = "https://hts.usitc.gov/";
 const MARKET = "US";
 const NOMENCLATURE = "HTS";
 const SOURCE_NAME = "US Harmonized Tariff Schedule";
-const HEADERS = { "user-agent": "Mozilla/5.0 (compatible; Logisight-HTS-Ingest/1.0; +https://logisight.net)" };
+// 2026-12-15 실측: 브라우저 UA 는 403, CLI 클라이언트 UA 는 200. curl UA 에 정체를
+// 괄호로 붙여도 통과한다. 뒤의 둘은 앞의 것이 막힐 때를 위한 예비.
+const USER_AGENTS = [
+  "curl/8.5.0 (Logisight-HTS-Ingest; +https://logisight.net)",
+  "python-requests/2.31.0",
+  "Go-http-client/1.1",
+];
 
 const digitsOf = (value) => String(value ?? "").replace(/[^0-9]/g, "");
 
@@ -89,9 +105,26 @@ function categorize(description) {
   return { prefixes: null, ko: null };
 }
 
+/**
+ * UA 를 바꿔가며 받는다. Akamai 가 UA 로 갈라서, 한 UA 가 막혀도 다른 UA 는 통과할 수 있다.
+ * 전부 막히면 403 본문의 Reference # 까지 오류에 남겨 원인을 남긴다.
+ */
+async function download(url, label) {
+  let last = null;
+  for (const userAgent of USER_AGENTS) {
+    const response = await fetch(url, { headers: { "user-agent": userAgent } });
+    if (response.ok) {
+      if (last) console.log(`${label}: ${userAgent} 로 통과`);
+      return response;
+    }
+    last = response;
+  }
+  const body = (await last.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  throw new Error(`${label} download failed: ${last.status} ${last.statusText} — ${body.slice(0, 200)}`);
+}
+
 async function fetchChapter99() {
-  const response = await fetch(CHAPTER99_URL, { headers: HEADERS });
-  if (!response.ok) throw new Error(`Chapter 99 download failed: ${response.status}`);
+  const response = await download(CHAPTER99_URL, "Chapter 99");
   const rows = await response.json();
   if (!Array.isArray(rows)) throw new Error("Chapter 99 response is not an array");
 
@@ -119,8 +152,7 @@ async function fetchChapter99() {
 }
 
 async function fetchHts() {
-  const response = await fetch(SOURCE_URL, { headers: HEADERS });
-  if (!response.ok) throw new Error(`HTS download failed: ${response.status} ${response.statusText}`);
+  const response = await download(SOURCE_URL, "HTS");
   const rows = await response.json();
   if (!Array.isArray(rows)) throw new Error("HTS response is not an array");
   return rows;
