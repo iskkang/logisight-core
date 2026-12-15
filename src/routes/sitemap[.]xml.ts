@@ -3,7 +3,9 @@ import type {} from "@tanstack/react-start";
 
 import { supabasePublicServer } from "@/integrations/supabase/public.server";
 import { SITE_URL as BASE_URL } from "@/lib/seo";
-import { NEWS_CATEGORIES, PER_PAGE } from "@/lib/api/news";
+
+// 사이트맵에 싣는 기사 상한. 아래 주석의 이유로 "최신 N건" 만 싣는다.
+const ARTICLE_SITEMAP_LIMIT = 50;
 
 interface SitemapEntry {
   path: string;
@@ -59,29 +61,32 @@ export const Route = createFileRoute("/sitemap.xml")({
         // maritime_news 는 한국·일본판이 공유한다. lang 필터가 없을 때 조건에 5,791건이
         // 걸려 상위 500건 안에 한국 기사가 151건뿐이었다(ja 139·en 172·es 15·ru 23).
         // 한국 기사 776건 중 625건이 사이트맵에서 빠지고, 그 자리를 logisight.net 에서는
-        // 색인될 이유가 없는 타언어 기사가 차지하고 있었다.
+        // 색인될 이유가 없는 타언어 기사가 차지하고 있었다. 상한을 50건으로 줄인 지금은
+        // 더 치명적이다 — 필터가 없으면 그 50건 대부분이 타언어 기사가 된다.
         //
         // ■ 조건은 /news 목록(news.functions.ts)과 같게 맞춘다
         // 사이트맵은 "우리가 링크하는 페이지 목록"이어야 한다. 목록에서 빼는 daily_card·
         // 본문 없는 외부 기사를 사이트맵에만 실으면, 어디서도 링크되지 않는 고아 URL과
         // 원문으로 리다이렉트되는 URL(article.$slug.tsx 의 redirect)을 크롤러에 신고하게 된다.
-        let koArticleCount = 0;
-        const koByCategory = new Map<string, number>();
+        //
+        // ■ 기사는 최신 50건만 싣는다 ★
+        // (2026-12) Search Console(sc-domain:logisight.net) 은 전체 2,281 URL 중 색인 50건,
+        // 나머지 2,231건을 미색인으로 잡고 있었다(발견됨 1,616 · 크롤링됨·미색인 604).
+        // 3개월 클릭 2회·노출 55회. 그런데 사이트맵 1,108건 중 1,000건이 /article 이었다 —
+        // 크롤 한도를 신디케이션 기사가 거의 다 쓰고, 수익을 만드는 /dashboard·/rates·
+        // /reports·/customs 가 뒤로 밀렸다. 사이트맵은 "색인 우선순위 목록"으로 쓴다.
+        // 지난 기사는 /news 목록과 카테고리 탭에서 계속 도달 가능하므로 링크가 끊기지 않는다.
         try {
           const { data } = await supabasePublicServer
             .from("maritime_news")
-            .select("id,slug,published_at,category")
+            .select("id,slug,published_at")
             .eq("lang", "ko")
             .or("agent_type.is.null,agent_type.neq.daily_card")
             .or("agent_type.neq.external,and(content.not.is.null,content.neq.)")
             .like("url", "http%")
             .order("published_at", { ascending: false, nullsFirst: false })
-            // 전량 수록. 사이트맵 규격 상한은 50,000건이라 여유가 크다.
-            .limit(2000);
-          koArticleCount = (data ?? []).length;
+            .limit(ARTICLE_SITEMAP_LIMIT);
           for (const row of data ?? []) {
-            if (row.category)
-              koByCategory.set(row.category, (koByCategory.get(row.category) ?? 0) + 1);
             const param =
               row.slug && row.slug.length > 0 ? row.slug : String(row.id);
             entries.push({
@@ -96,33 +101,11 @@ export const Route = createFileRoute("/sitemap.xml")({
           // ignore — still emit core routes
         }
 
-        // /news 페이지네이션 목록. 기사 상세로 가는 내부 링크 경로를 크롤러에 열어준다 —
-        // 이게 없으면 2페이지 이후 기사는 사이트맵에만 있고 사이트 안에서 도달 불가라
-        // "발견됨 — 색인 생성되지 않음" 으로 남는다. 1페이지는 위의 /news 와 같은 URL 이라 제외.
-        const newsPages = Math.ceil(koArticleCount / PER_PAGE);
-        for (let p = 2; p <= newsPages; p++) {
-          entries.push({
-            path: `/news?page=${p}`,
-            changefreq: "daily",
-            priority: "0.5",
-          });
-        }
-
-        // 카테고리 목록 페이지. 탭이 <Link> 가 되어(LogisightNewsTop) 사이트 안에서도
-        // 도달 가능해졌으니 사이트맵에도 싣는다. 건수는 위에서 이미 가져온 행에서 세기
-        // 때문에 추가 질의가 없다. 0건인 카테고리는 빈 페이지라 싣지 않는다.
-        for (const cat of NEWS_CATEGORIES) {
-          const n = koByCategory.get(cat) ?? 0;
-          if (n === 0) continue;
-          const q = `cat=${encodeURIComponent(cat)}`;
-          for (let p = 1; p <= Math.ceil(n / PER_PAGE); p++) {
-            entries.push({
-              path: `/news?${q}${p > 1 ? `&page=${p}` : ""}`,
-              changefreq: "daily",
-              priority: p === 1 ? "0.7" : "0.5",
-            });
-          }
-        }
+        // ■ /news 페이지네이션·카테고리 필터 URL 은 싣지 않는다 ★
+        // (2026-12 정리) /news?page=2..25 와 /news?cat=…&page=N 이 사이트맵에 52건 있었다.
+        // 전부 같은 목록의 다른 화면 상태일 뿐 별도 문서가 아니고, 실제로 색인된 것은 /news
+        // 하나였다. 크롤러는 이런 URL 을 중복으로 판정하면서 크롤 한도만 나눠 쓴다.
+        // 목록은 /news 한 장으로 두고, 각 페이지는 사이트 안 링크로 크롤러가 따라가게 둔다.
 
         // 월간 리포트 영구링크. 카탈로그 페이지(/reports)만 실려 있어서 개별 호가 색인되지 않았다.
         // 라우트 파라미터는 period_start 의 연월(/reports/monthly/2026-08).
@@ -174,8 +157,8 @@ export const Route = createFileRoute("/sitemap.xml")({
         }
 
         // <loc> 는 XML 이라 & 를 escape 해야 한다 ★
-        // ?cat=…&page=2 처럼 파라미터가 둘인 URL 이 들어가면서 필요해졌다. raw & 를
-        // 내보내면 사이트맵 전체가 XML 파싱 실패로 거부된다.
+        // 쿼리 파라미터가 붙은 URL 이 다시 들어오더라도 raw & 를 내보내면 사이트맵 전체가
+        // XML 파싱 실패로 거부된다.
         const xmlEscape = (v: string) =>
           v
             .replace(/&/g, "&amp;")
