@@ -1,54 +1,47 @@
 #!/usr/bin/env python3
-import base64, io, os, re, sys, requests
+import io, os, re, sys, requests
 from collections import defaultdict
 from datetime import date, datetime
 from openpyxl import load_workbook
-import xml.etree.ElementTree as ET
 
-BASE="https://circabc.europa.eu/service/api/node/workspace/SpacesStore"
+# CIRCABC retired the Alfresco /service/api/node/... endpoints (401/404 since 2026-12-15).
+# The public library is now read through /service/circabc with guest=true, and files via /rest/download.
+API="https://circabc.europa.eu/service/circabc"
+DL="https://circabc.europa.eu/rest/download"
 ROOT="64db9d0f-e7c9-4084-afe9-f47e70e53c10"
 LIBRARY="https://circabc.europa.eu/ui/group/0e5f18c2-4b2f-42e9-aed4-dfe50ae1263b/library/64db9d0f-e7c9-4084-afe9-f47e70e53c10"
-# CIRCABC stopped accepting anonymous guest Basic auth (401 since 2026-12-15).
-# Use an EU Login account from secrets when set; otherwise fall back to guest.
-_CU=os.environ.get("CIRCABC_USER",""); _CP=os.environ.get("CIRCABC_PASSWORD","")
-_AUTH=base64.b64encode(f"{_CU or 'guest'}:{_CP}".encode()).decode()
-HEAD={"Authorization":f"Basic {_AUTH}","User-Agent":"Logisight-EU-TARIC-Duty/1.0"}
+HEAD={"User-Agent":"Logisight-EU-TARIC-Duty/1.0","Accept":"application/json"}
 
-def _get(url,timeout):
-    r=requests.get(url,headers=HEAD,timeout=timeout)
-    if r.status_code in (401,403):
-        print(f"::warning::CIRCABC returned {r.status_code} for {url}. Keeping the existing snapshot; "
-              "set CIRCABC_USER/CIRCABC_PASSWORD secrets (EU Login) to resume ingest.")
+def _get(url,timeout,**params):
+    r=requests.get(url,headers=HEAD,params=params or None,timeout=timeout)
+    if r.status_code in (401,403,404):
+        print(f"::warning::CIRCABC returned {r.status_code} for {r.url}. Keeping the existing snapshot.")
         sys.exit(0)
     r.raise_for_status(); return r
 
 MEASURE_TYPE="103"
 
 def children(node):
-    r=_get(f"{BASE}/{node}/children",60)
-    root=ET.fromstring(r.content)
-    ns={"a":"http://www.w3.org/2005/Atom"}
+    data=_get(f"{API}/spaces/{node}/children",60,guest="true",language="en").json().get("data",[])
     out=[]
-    for e in root.findall("a:entry",ns):
-        title=(e.findtext("a:title",default="",namespaces=ns) or "").strip()
-        content=e.find("a:content",ns); mime=content.attrib.get("type","") if content is not None else ""
-        nid=None
-        for link in e.findall("a:link",ns):
-            if link.attrib.get("rel")=="self":
-                m=re.search(r"SpacesStore/i/([0-9a-f-]{36})",link.attrib.get("href",""))
-                if m: nid=m.group(1)
-        if nid: out.append({"title":title,"id":nid,"mime":mime})
+    for x in data:
+        is_folder=str(x.get("type","")).endswith("}folder")
+        mime="" if is_folder else ((x.get("properties") or {}).get("mimetype") or "application/octet-stream")
+        out.append({"title":(x.get("name") or "").strip(),"id":x["id"],"mime":mime})
     return out
 
 def latest_month():
-    years=[x for x in children(ROOT) if re.fullmatch(r"20\d\d",x["title"]) and not x["mime"]]
-    year=max(years,key=lambda x:x["title"])
-    months=[x for x in children(year["id"]) if re.match(r"^\d{2}\s*-",x["title"]) and not x["mime"]]
-    month=max(months,key=lambda x:x["title"][:2])
-    return year["title"],month
+    # Newest month folder that already holds spreadsheets (next year's folder can exist but be empty).
+    years=sorted([x for x in children(ROOT) if re.fullmatch(r"20\d\d",x["title"]) and not x["mime"]],key=lambda x:x["title"],reverse=True)
+    for year in years:
+        months=sorted([x for x in children(year["id"]) if re.match(r"^\d{2}\s*-",x["title"]) and not x["mime"]],key=lambda x:x["title"][:2],reverse=True)
+        for month in months:
+            if any("duties import" in c["title"].lower() for c in children(month["id"])):
+                return year["title"],month
+    raise SystemExit("No CIRCABC month folder with Duties Import files found")
 
 def download(node):
-    return _get(f"{BASE}/{node}/content",180).content
+    return _get(f"{DL}/{node}",300).content
 
 def norm_header(v):
     return re.sub(r"[^a-z0-9]+"," ",str(v or "").strip().lower()).strip()

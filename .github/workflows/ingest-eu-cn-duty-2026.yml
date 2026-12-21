@@ -20,6 +20,4 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          CIRCABC_USER: ${{ secrets.CIRCABC_USER }}
-          CIRCABC_PASSWORD: ${{ secrets.CIRCABC_PASSWORD }}
         run: python scripts/ingest-eu-cn-duty-2026.py
