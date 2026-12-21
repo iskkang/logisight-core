@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import io, os, re, requests
+import base64, io, os, re, sys, requests
 from collections import defaultdict
 from datetime import date, datetime
 from openpyxl import load_workbook
@@ -8,11 +8,24 @@ import xml.etree.ElementTree as ET
 BASE="https://circabc.europa.eu/service/api/node/workspace/SpacesStore"
 ROOT="64db9d0f-e7c9-4084-afe9-f47e70e53c10"
 LIBRARY="https://circabc.europa.eu/ui/group/0e5f18c2-4b2f-42e9-aed4-dfe50ae1263b/library/64db9d0f-e7c9-4084-afe9-f47e70e53c10"
-HEAD={"Authorization":"Basic Z3Vlc3Q6","User-Agent":"Logisight-EU-TARIC-Duty/1.0"}
+# CIRCABC stopped accepting anonymous guest Basic auth (401 since 2026-12-15).
+# Use an EU Login account from secrets when set; otherwise fall back to guest.
+_CU=os.environ.get("CIRCABC_USER",""); _CP=os.environ.get("CIRCABC_PASSWORD","")
+_AUTH=base64.b64encode(f"{_CU or 'guest'}:{_CP}".encode()).decode()
+HEAD={"Authorization":f"Basic {_AUTH}","User-Agent":"Logisight-EU-TARIC-Duty/1.0"}
+
+def _get(url,timeout):
+    r=requests.get(url,headers=HEAD,timeout=timeout)
+    if r.status_code in (401,403):
+        print(f"::warning::CIRCABC returned {r.status_code} for {url}. Keeping the existing snapshot; "
+              "set CIRCABC_USER/CIRCABC_PASSWORD secrets (EU Login) to resume ingest.")
+        sys.exit(0)
+    r.raise_for_status(); return r
+
 MEASURE_TYPE="103"
 
 def children(node):
-    r=requests.get(f"{BASE}/{node}/children",headers=HEAD,timeout=60); r.raise_for_status()
+    r=_get(f"{BASE}/{node}/children",60)
     root=ET.fromstring(r.content)
     ns={"a":"http://www.w3.org/2005/Atom"}
     out=[]
@@ -35,7 +48,7 @@ def latest_month():
     return year["title"],month
 
 def download(node):
-    r=requests.get(f"{BASE}/{node}/content",headers=HEAD,timeout=180); r.raise_for_status(); return r.content
+    return _get(f"{BASE}/{node}/content",180).content
 
 def norm_header(v):
     return re.sub(r"[^a-z0-9]+"," ",str(v or "").strip().lower()).strip()
